@@ -17,6 +17,7 @@ const COLORS = {
   up: '#10b981',
   down: '#f43f5e',
   ltp: '#e2e8f0',
+  prevLow: '#6ee7b7',
 }
 
 const SIGNAL_BADGE = {
@@ -25,11 +26,12 @@ const SIGNAL_BADGE = {
   NEUTRAL: 'bg-slate-700 text-slate-300',
 }
 
-/** @typedef {{ key: string, data?: import('../types').CandleResponse, error?: string }} FetchState */
+/** @typedef {{ key: string, version?: string, data?: import('../types').CandleResponse, error?: string }} FetchState */
 
 export function TradingChart() {
   const symbol = useScreenerStore((s) => s.selectedSymbol)
   const lastScanAt = useScreenerStore((s) => s.lastScanAt)
+  const strategy = useScreenerStore((s) => s.strategy)
 
   /** @type {import('react').RefObject<HTMLDivElement | null>} */
   const containerRef = useRef(null)
@@ -45,10 +47,12 @@ export function TradingChart() {
   const [retry, setRetry] = useState(0)
   const [state, setState] = useState(/** @type {FetchState} */ ({ key: '' }))
 
-  // Re-fetch on symbol change, on every new scan (keeps today's candle live) and on retry.
-  const requestKey = symbol ? `${symbol}|${lastScanAt ?? ''}|${retry}` : ''
+  // Re-fetch on symbol/version change, on every new scan (keeps today's candle live) and on retry.
+  const requestKey = symbol ? `${symbol}|${strategy}|${lastScanAt ?? ''}|${retry}` : ''
   const loading = !!symbol && state.key !== requestKey
-  const data = state.data && state.data.symbol === symbol ? state.data : undefined
+  const data =
+    state.data && state.data.symbol === symbol && state.version === strategy ? state.data : undefined
+  const isV2 = strategy === 'v2'
 
   // ---- create the chart once
   useEffect(() => {
@@ -82,16 +86,16 @@ export function TradingChart() {
   // ---- fetch candles (aborts the in-flight request when the symbol changes)
   useEffect(() => {
     if (!symbol) return
-    const key = `${symbol}|${lastScanAt ?? ''}|${retry}`
+    const key = `${symbol}|${strategy}|${lastScanAt ?? ''}|${retry}`
     const controller = new AbortController()
-    fetchCandles(symbol, controller.signal)
-      .then((res) => setState({ key, data: res }))
+    fetchCandles(symbol, strategy, controller.signal)
+      .then((res) => setState({ key, version: strategy, data: res }))
       .catch((err) => {
         if (isAbortError(err)) return
         setState({ key, error: err instanceof Error ? err.message : 'Failed to load candles' })
       })
     return () => controller.abort()
-  }, [symbol, lastScanAt, retry])
+  }, [symbol, strategy, lastScanAt, retry])
 
   // ---- push data + breakout levels into the chart
   useEffect(() => {
@@ -112,7 +116,27 @@ export function TradingChart() {
     )
 
     const sig = data.signal
-    if (sig) {
+    const n = data.lookback_days
+    if (sig && isV2 && sig.prior_low_max != null && sig.prev_low != null) {
+      priceLinesRef.current = [
+        series.createPriceLine({
+          price: sig.prior_low_max, color: COLORS.up, lineWidth: 1, lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true, title: `Max low −2…−${n + 1}`,
+        }),
+        series.createPriceLine({
+          price: sig.prev_low, color: COLORS.prevLow, lineWidth: 1, lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true, title: 'Yesterday low',
+        }),
+        series.createPriceLine({
+          price: sig.low_5d, color: COLORS.down, lineWidth: 1, lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true, title: `${n}D Low`,
+        }),
+        series.createPriceLine({
+          price: sig.ltp, color: COLORS.ltp, lineWidth: 1, lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true, title: 'LTP',
+        }),
+      ]
+    } else if (sig) {
       priceLinesRef.current = [
         series.createPriceLine({
           price: sig.high_5d, color: COLORS.up, lineWidth: 1, lineStyle: LineStyle.Dashed,
@@ -134,7 +158,7 @@ export function TradingChart() {
       chart.timeScale().fitContent()
       fittedSymbolRef.current = data.symbol
     }
-  }, [data, symbol])
+  }, [data, symbol, isV2])
 
   const sig = data?.signal ?? null
   const error = state.key === requestKey ? state.error : undefined
@@ -154,13 +178,24 @@ export function TradingChart() {
                 {formatPct(sig.change_pct)}
               </span>
             </span>
-            <span className="text-xs tabular-nums text-slate-400">
-              {data?.lookback_days}D range{' '}
-              <span className="text-rose-300">{formatPrice(sig.low_5d)}</span> –{' '}
-              <span className="text-emerald-300">{formatPrice(sig.high_5d)}</span>
-            </span>
+            {isV2 && sig.prev_low != null && sig.prior_low_max != null ? (
+              <span className="text-xs tabular-nums text-slate-400">
+                Yesterday L <span className="text-emerald-300">{formatPrice(sig.prev_low)}</span> vs max low{' '}
+                {formatPrice(sig.prior_low_max)} · Y open {sig.prev_open != null ? formatPrice(sig.prev_open) : '—'}{' '}
+                close {formatPrice(sig.prev_close)} · {data?.lookback_days}D low{' '}
+                <span className="text-rose-300">{formatPrice(sig.low_5d)}</span>
+              </span>
+            ) : (
+              <span className="text-xs tabular-nums text-slate-400">
+                {data?.lookback_days}D range{' '}
+                <span className="text-rose-300">{formatPrice(sig.low_5d)}</span> –{' '}
+                <span className="text-emerald-300">{formatPrice(sig.high_5d)}</span>
+              </span>
+            )}
             {sig.signal !== 'NEUTRAL' && (
-              <span className="text-xs text-slate-400">breakout {formatPct(sig.breakout_pct, false)}</span>
+              <span className="text-xs text-slate-400">
+                {isV2 && sig.signal === 'BULLISH' ? 'higher low by' : 'breakout'} {formatPct(sig.breakout_pct, false)}
+              </span>
             )}
           </>
         )}
@@ -194,7 +229,14 @@ export function TradingChart() {
 
         {data && (
           <div className="pointer-events-none absolute left-3 top-3 z-10 flex gap-3 rounded bg-slate-900/80 px-2 py-1 text-[11px] text-slate-300">
-            <Legend color={COLORS.up} label={`${data.lookback_days}D High`} lineStyle="dashed" />
+            {isV2 ? (
+              <>
+                <Legend color={COLORS.up} label={`Max low −2…−${data.lookback_days + 1}`} lineStyle="dashed" />
+                <Legend color={COLORS.prevLow} label="Yesterday low" lineStyle="dotted" />
+              </>
+            ) : (
+              <Legend color={COLORS.up} label={`${data.lookback_days}D High`} lineStyle="dashed" />
+            )}
             <Legend color={COLORS.down} label={`${data.lookback_days}D Low`} lineStyle="dashed" />
             <Legend color={COLORS.ltp} label="LTP" lineStyle="dotted" />
           </div>

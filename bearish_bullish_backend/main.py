@@ -12,6 +12,7 @@ import contextlib
 import logging
 import re
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,7 +30,7 @@ from engine.groww_client import (
 from engine.market_time import heuristic_session_date, now_ist
 from engine.mock_client import MockClient
 from engine.screener import Screener
-from engine.strategy import classify
+from engine.strategy import classify, classify_v2
 from models import CandleResponse, DailyCandle, HealthResponse, ScreenerSnapshot
 from ws import ConnectionManager
 
@@ -132,7 +133,7 @@ async def get_symbols() -> list[str]:
 
 
 @app.get("/api/candles/{symbol}", response_model=CandleResponse)
-async def get_candles(symbol: str) -> CandleResponse:
+async def get_candles(symbol: str, version: Literal["v1", "v2"] = "v1") -> CandleResponse:
     sym = symbol.strip().upper()
     sc = _screener()
     if not SYMBOL_RE.fullmatch(sym) or (sc.universe and sym not in sc.universe):
@@ -145,7 +146,12 @@ async def get_candles(symbol: str) -> CandleResponse:
 
     session_date = sc.session_date or heuristic_session_date(now_ist())
     latest = sc.results.get(sym)
-    signal = classify(sym, df, latest.ltp if latest else None, session_date, settings.lookback_days)
+    ltp = latest.ltp if latest else None
+    if version == "v2":
+        prev_open = sc.prev_open_for(sym, df, session_date)
+        signal = classify_v2(sym, df, ltp, prev_open, session_date, settings.lookback_days)
+    else:
+        signal = classify(sym, df, ltp, session_date, settings.lookback_days)
 
     tail = df.tail(CHART_SESSIONS)
     candles = [

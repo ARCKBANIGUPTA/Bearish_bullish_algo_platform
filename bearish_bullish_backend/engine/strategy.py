@@ -141,3 +141,68 @@ def classify(
         breakout_pct=round(breakout, 2),
         session_date=session_date,
     )
+
+
+# --------------------------------------------------------------------- Version 2
+# BULLISH : yesterday (day -1) made a higher low than every one of days -2..-(N+1)
+#           AND yesterday was a green candle (close > open)
+# BEARISH : identical to version 1 (LTP < lowest low of the previous N sessions)
+# Days are completed daily candles strictly before the current session.
+
+
+def completed_sessions(daily: pd.DataFrame, session_date: date) -> pd.DataFrame:
+    return daily[daily["date"] < session_date]
+
+
+def v2_open_needed(daily: pd.DataFrame | None, session_date: date, lookback: int = 5) -> date | None:
+    """Date of day -1 when its low beats every low of the N days before it.
+
+    For those symbols the only missing input for V2 bullish is yesterday's real open
+    (Groww's daily candles carry none), so callers fetch it just for them.
+    """
+    if daily is None or daily.empty:
+        return None
+    done = completed_sessions(daily, session_date)
+    if len(done) < lookback + 1:
+        return None
+    y = done.iloc[-1]
+    prior = done.iloc[-1 - lookback : -1]
+    return y["date"] if float(y["low"]) > float(prior["low"].max()) else None
+
+
+def classify_v2(
+    symbol: str,
+    daily: pd.DataFrame,
+    ltp: float | None,
+    prev_open: float | None,
+    session_date: date,
+    lookback: int = 5,
+) -> SignalResult | None:
+    """Version 2 classification. `prev_open` is day -1's real open (None if unknown)."""
+    base = classify(symbol, daily, ltp, session_date, lookback)
+    if base is None:
+        return None
+    done = completed_sessions(daily, session_date)
+    if len(done) < lookback + 1:
+        return None
+
+    y = done.iloc[-1]
+    prior = done.iloc[-1 - lookback : -1]
+    y_low, y_close = float(y["low"]), float(y["close"])
+    prior_low_max = float(prior["low"].max())
+    has_open = _valid_price(prev_open)
+    fields = {
+        "prev_open": round(float(prev_open), 2) if has_open else None,
+        "prev_low": round(y_low, 2),
+        "prior_low_max": round(prior_low_max, 2),
+    }
+
+    # Bearish rule is shared with version 1 and takes priority.
+    if base.signal is Signal.BEARISH:
+        return base.model_copy(update=fields)
+    if has_open and y_low > prior_low_max and y_close > float(prev_open):
+        cushion = (y_low - prior_low_max) / prior_low_max * 100
+        return base.model_copy(
+            update={**fields, "signal": Signal.BULLISH, "breakout_pct": round(cushion, 2)}
+        )
+    return base.model_copy(update={**fields, "signal": Signal.NEUTRAL, "breakout_pct": 0.0})

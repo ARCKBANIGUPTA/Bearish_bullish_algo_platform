@@ -136,3 +136,70 @@ def test_next_scan_time_alignment_and_off_hours():
     assert next_scan_time(after_close, 300, True) == datetime(2026, 11, 17, 9, 15, 10, tzinfo=IST)
     friday_night = datetime(2026, 11, 20, 20, 0, tzinfo=IST)
     assert next_scan_time(friday_night, 300, True) == datetime(2026, 11, 23, 9, 15, 10, tzinfo=IST)
+
+
+# ------------------------------------------------------------------ version 2
+from engine.strategy import classify_v2, v2_open_needed  # noqa: E402
+
+
+def make_v2(lows, y_close=110.0, highs=None):
+    """6 completed sessions ending yesterday: days -6..-1 (older first)."""
+    highs = highs or [120.0] * len(lows)
+    closes = [100.0] * (len(lows) - 1) + [y_close]
+    return make_daily(highs=highs, lows=lows, closes=closes)
+
+
+def test_v2_bullish_when_higher_low_and_green():
+    df = make_v2(lows=[96, 95, 98, 95, 97, 99])        # -6..-1
+    res = classify_v2("ABC", df, 112.0, 104.0, SESSION)  # close 110 > open 104
+    assert res.signal is Signal.BULLISH
+    assert res.prev_low == 99 and res.prior_low_max == 98 and res.prev_open == 104
+    assert res.breakout_pct == pytest.approx((99 - 98) / 98 * 100, abs=0.01)
+    assert v2_open_needed(df, SESSION) == SESSION - timedelta(days=1)
+
+
+def test_v2_not_bullish_when_any_prior_low_is_higher():
+    # Day -5 low 101 beats yesterday's 99 -> fails even though -2 and -6 are lower.
+    df = make_v2(lows=[96, 101, 98, 95, 97, 99])
+    res = classify_v2("ABC", df, 112.0, 104.0, SESSION)
+    assert res.signal is Signal.NEUTRAL
+    assert v2_open_needed(df, SESSION) is None
+
+
+@pytest.mark.parametrize("prev_open", [115.0, 110.0])  # red, flat
+def test_v2_not_bullish_unless_green(prev_open):
+    df = make_v2(lows=[96, 95, 98, 95, 97, 99])
+    assert classify_v2("ABC", df, 112.0, prev_open, SESSION).signal is Signal.NEUTRAL
+
+
+def test_v2_equal_low_is_not_higher():
+    df = make_v2(lows=[96, 95, 99, 95, 97, 99])
+    assert classify_v2("ABC", df, 112.0, 104.0, SESSION).signal is Signal.NEUTRAL
+
+
+def test_v2_unknown_open_never_bullish():
+    df = make_v2(lows=[96, 95, 98, 95, 97, 99])
+    res = classify_v2("ABC", df, 112.0, None, SESSION)
+    assert res.signal is Signal.NEUTRAL and res.prev_open is None
+
+
+def test_v2_ignores_todays_candle():
+    df = make_v2(lows=[96, 95, 98, 95, 97, 99])
+    today = pd.DataFrame([{"date": SESSION, "open": 100, "high": 101, "low": 50, "close": 60, "volume": 1}])
+    df = pd.concat([df, today], ignore_index=True)
+    res = classify_v2("ABC", df, 112.0, 104.0, SESSION)
+    assert res.signal is Signal.BULLISH and res.prev_low == 99
+
+
+def test_v2_bearish_matches_v1():
+    df = make_v2(lows=[96, 95, 98, 95, 97, 99])
+    v1 = classify("ABC", df, 90.0, SESSION)
+    v2 = classify_v2("ABC", df, 90.0, 104.0, SESSION)
+    assert v1.signal is v2.signal is Signal.BEARISH
+    assert v2.breakout_pct == v1.breakout_pct and v2.low_5d == v1.low_5d
+
+
+def test_v2_needs_six_completed_sessions():
+    df = make_v2(lows=[95, 98, 95, 97, 99])
+    assert classify_v2("ABC", df, 112.0, 104.0, SESSION) is None
+    assert v2_open_needed(df, SESSION) is None

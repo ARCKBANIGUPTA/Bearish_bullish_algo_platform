@@ -56,11 +56,12 @@ async function getJson(path, signal) {
 
 /**
  * @param {string} symbol
+ * @param {import('../types').StrategyVersion} version
  * @param {AbortSignal} [signal]
  * @returns {Promise<import('../types').CandleResponse>}
  */
-export function fetchCandles(symbol, signal) {
-  return getJson(`/api/candles/${encodeURIComponent(symbol)}`, signal)
+export function fetchCandles(symbol, version, signal) {
+  return getJson(`/api/candles/${encodeURIComponent(symbol)}?version=${version}`, signal)
 }
 
 /**

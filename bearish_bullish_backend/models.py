@@ -1,6 +1,6 @@
 """Pydantic schemas shared by REST responses and WebSocket payloads.
 
-Mirrored 1:1 by `bearish_bullish_frontend/src/types.ts`.
+Mirrored 1:1 by `bearish_bullish_frontend/src/types.js`.
 """
 
 from __future__ import annotations
@@ -28,6 +28,19 @@ class SignalResult(BaseModel):
     change_pct: float = Field(description="LTP vs previous session close, in %")
     breakout_pct: float = Field(description="Distance beyond the broken level in % (0 if NEUTRAL)")
     session_date: date
+    # Version 2 only (None for version 1 results)
+    prev_open: float | None = Field(default=None, description="Day -1 open")
+    prev_low: float | None = Field(default=None, description="Day -1 low")
+    prior_low_max: float | None = Field(
+        default=None, description="Highest low of days -2..-(N+1); day -1 low must beat it"
+    )
+
+
+class StrategyLists(BaseModel):
+    bullish: list[SignalResult]
+    bearish: list[SignalResult]
+    neutral_count: int
+    failed: list[str]
 
 
 class ScreenerSnapshot(BaseModel):
@@ -42,6 +55,7 @@ class ScreenerSnapshot(BaseModel):
     next_scan_at: datetime | None
     duration_ms: int
     data_source: Literal["groww", "mock"]
+    v2: StrategyLists = Field(description="Version 2 strategy lists (top-level lists are version 1)")
 
 
 class DailyCandle(BaseModel):

@@ -60,6 +60,14 @@ class MockClient:
         self._daily[symbol] = df
         return df
 
+    async def fetch_session_open(self, symbol: str, session: date) -> float | None:
+        await asyncio.sleep(0.01)
+        df = self._daily.get(symbol)
+        if df is None:
+            return None
+        row = df[df["date"] == session]
+        return float(row["open"].iloc[0]) if not row.empty else None
+
     async def fetch_ltp(self, symbols: list[str]) -> dict[str, float]:
         await asyncio.sleep(0.01)
         bucket = int(now_ist().timestamp() // 300)  # changes every 5 minutes

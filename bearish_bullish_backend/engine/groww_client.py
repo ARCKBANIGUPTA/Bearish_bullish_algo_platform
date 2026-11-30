@@ -105,6 +105,7 @@ class MarketDataClient(Protocol):
     async def get_session_date(self) -> date: ...
     async def fetch_daily_candles(self, symbol: str, calendar_days: int) -> pd.DataFrame: ...
     async def fetch_ltp(self, symbols: list[str]) -> dict[str, float]: ...
+    async def fetch_session_open(self, symbol: str, session: date) -> float | None: ...
 
 
 # -------------------------------------------------------------------------- client
@@ -238,6 +239,28 @@ class GrowwClient:
         if df.empty:
             raise DataNotFoundError(f"No daily candles returned for {symbol}", symbol)
         return df
+
+    async def fetch_session_open(self, symbol: str, session: date) -> float | None:
+        """Real opening price of one past session.
+
+        Groww's 1-day candles come back with open = None, but 1-hour candles carry it:
+        the first hourly candle's open is the session open (verified Nov 2026).
+        """
+        day = session.isoformat()
+        payload = await self._call(
+            "get_historical_candles", symbol=symbol,
+            exchange=GrowwAPI.EXCHANGE_NSE, segment=GrowwAPI.SEGMENT_CASH,
+            groww_symbol=f"NSE-{symbol}",
+            start_time=f"{day} 09:15:00",
+            end_time=f"{day} 15:30:00",
+            candle_interval=GrowwAPI.CANDLE_INTERVAL_HOUR_1,
+        )
+        rows = [r for r in payload.get("candles") or [] if isinstance(r, (list, tuple)) and len(r) > 1]
+        for row in sorted(rows, key=lambda r: str(r[0])):
+            value = row[1]
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+                return float(value)
+        return None
 
     # ---- LTP
     async def fetch_ltp(self, symbols: list[str]) -> dict[str, float]:

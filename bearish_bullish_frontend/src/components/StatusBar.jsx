@@ -13,8 +13,9 @@ export function StatusBar() {
   const nextScanAt = useScreenerStore((s) => s.nextScanAt)
   const sessionDate = useScreenerStore((s) => s.sessionDate)
   const universeSize = useScreenerStore((s) => s.universeSize)
-  const neutral = useScreenerStore((s) => s.neutralCount)
-  const failed = useScreenerStore((s) => s.failedCount)
+  const strategy = useScreenerStore((s) => s.strategy)
+  const neutral = useScreenerStore((s) => s[s.strategy].neutralCount)
+  const failed = useScreenerStore((s) => s[s.strategy].failedCount)
   const lookback = useScreenerStore((s) => s.lookbackDays)
   const dataSource = useScreenerStore((s) => s.dataSource)
   const scanError = useScreenerStore((s) => s.scanError)
@@ -24,7 +25,7 @@ export function StatusBar() {
     <header className="shrink-0 border-b border-slate-800 bg-slate-900/80">
       <div className="flex flex-wrap items-center gap-x-6 gap-y-1 px-4 py-2 text-xs text-slate-400">
         <h1 className="text-sm font-semibold tracking-wide text-slate-100">
-          F&amp;O {lookback}-Day Breakout Screener
+          {strategy === 'v2' ? <>F&amp;O Screener – Version 2</> : <>F&amp;O {lookback}-Day Breakout Screener</>}
         </h1>
         <span className="flex items-center gap-2">
           <span className={`h-2 w-2 rounded-full ${status.dot}`} aria-hidden />

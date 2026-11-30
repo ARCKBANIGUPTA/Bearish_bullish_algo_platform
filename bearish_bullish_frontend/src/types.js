@@ -3,6 +3,7 @@
 
 /** @typedef {'BULLISH' | 'BEARISH' | 'NEUTRAL'} Signal */
 /** @typedef {'groww' | 'mock'} DataSource */
+/** @typedef {'v1' | 'v2'} StrategyVersion */
 
 /**
  * @typedef {Object} SignalResult
@@ -15,6 +16,17 @@
  * @property {number} change_pct    LTP vs previous session close, %
  * @property {number} breakout_pct  Distance beyond the broken level, % (0 when NEUTRAL)
  * @property {string} session_date
+ * @property {number | null} [prev_open]      Version 2: day -1 open
+ * @property {number | null} [prev_low]       Version 2: day -1 low
+ * @property {number | null} [prior_low_max]  Version 2: highest low of days -2..-6
+ */
+
+/**
+ * @typedef {Object} StrategyLists
+ * @property {SignalResult[]} bullish
+ * @property {SignalResult[]} bearish
+ * @property {number} neutral_count
+ * @property {string[]} failed
  */
 
 /**
@@ -30,6 +42,7 @@
  * @property {string | null} next_scan_at
  * @property {number} duration_ms
  * @property {DataSource} data_source
+ * @property {StrategyLists} v2  Version 2 lists (the top-level lists are version 1)
  */
 
 /**

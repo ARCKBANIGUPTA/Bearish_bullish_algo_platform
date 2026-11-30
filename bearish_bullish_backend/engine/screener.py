@@ -17,8 +17,15 @@ from engine.groww_client import (
     NotAuthenticatedError,
 )
 from engine.market_time import IST, is_market_open, next_scan_time, now_ist
-from engine.strategy import classify
-from models import ScanErrorMessage, ScreenerSnapshot, ScreenerUpdateMessage, Signal, SignalResult
+from engine.strategy import classify, classify_v2, completed_sessions, v2_open_needed
+from models import (
+    ScanErrorMessage,
+    ScreenerSnapshot,
+    ScreenerUpdateMessage,
+    Signal,
+    SignalResult,
+    StrategyLists,
+)
 from ws import ConnectionManager
 
 logger = logging.getLogger(__name__)
@@ -31,6 +38,16 @@ def _chunks(items: list[str], size: int) -> list[list[str]]:
     return [items[i : i + size] for i in range(0, len(items), size)]
 
 
+def _split(results: dict[str, SignalResult]) -> tuple[list[SignalResult], list[SignalResult]]:
+    """Bullish and bearish results, strongest breakout first."""
+    def pick(signal: Signal) -> list[SignalResult]:
+        return sorted(
+            (r for r in results.values() if r.signal == signal),
+            key=lambda r: r.breakout_pct, reverse=True,
+        )
+    return pick(Signal.BULLISH), pick(Signal.BEARISH)
+
+
 class Screener:
     def __init__(self, client: MarketDataClient, ws: ConnectionManager, settings: Settings) -> None:
         self.client = client
@@ -39,6 +56,9 @@ class Screener:
         self.universe: list[str] = []
         self.latest: ScreenerSnapshot | None = None
         self.results: dict[str, SignalResult] = {}
+        self.results_v2: dict[str, SignalResult] = {}
+        # symbol -> (session date, real open or None if unavailable) for V2's "day -1 was green"
+        self._prev_open: dict[str, tuple[date, float | None]] = {}
         self.session_date: date | None = None
         self.last_error: str | None = None
         self._daily: dict[str, tuple[float, pd.DataFrame]] = {}  # symbol -> (fetched_at, df)
@@ -91,6 +111,42 @@ class Screener:
         )
         return failed
 
+    async def refresh_prev_opens(self, session_date: date) -> None:
+        """Fetch day -1's real open, only for symbols whose day -1 low already beats the
+        previous N lows (the V2 bullish candidates). Cached per (symbol, date)."""
+        wanted: dict[str, date] = {}
+        for symbol in self.universe:
+            d = v2_open_needed(self.daily_frame(symbol), session_date, self.settings.lookback_days)
+            if d is not None and self._prev_open.get(symbol, (None, None))[0] != d:
+                wanted[symbol] = d
+        if not wanted:
+            return
+        started = time.monotonic()
+        symbols = list(wanted)
+        for batch in _chunks(symbols, self.settings.batch_size):
+            results = await asyncio.gather(
+                *(self.client.fetch_session_open(s, wanted[s]) for s in batch), return_exceptions=True
+            )
+            for symbol, res in zip(batch, results):
+                if isinstance(res, (AccessForbiddenError, NotAuthenticatedError)):
+                    raise res
+                if isinstance(res, BaseException):
+                    msg = res.message if isinstance(res, MarketDataError) else repr(res)
+                    logger.warning("Session open failed for %s: %s", symbol, msg)
+                    continue  # not cached -> retried next scan
+                self._prev_open[symbol] = (wanted[symbol], res)
+        logger.info(
+            "V2 day -1 opens fetched: %d candidates in %.1fs", len(symbols), time.monotonic() - started
+        )
+
+    def prev_open_for(self, symbol: str, daily: pd.DataFrame, session_date: date) -> float | None:
+        """Cached day -1 open, only if it belongs to the frame's actual day -1."""
+        cached = self._prev_open.get(symbol)
+        done = completed_sessions(daily, session_date)
+        if cached is None or done.empty or cached[0] != done["date"].iloc[-1]:
+            return None
+        return cached[1]
+
     def daily_frame(self, symbol: str) -> pd.DataFrame | None:
         entry = self._daily.get(symbol)
         return entry[1] if entry else None
@@ -116,10 +172,12 @@ class Screener:
                 logger.info("New session %s – refreshing daily candles", session_date)
                 failed.update(await self.refresh_daily_candles(self.universe))
                 self._daily_session = session_date
+                self._prev_open = {}
             else:
                 missing = [s for s in self.universe if s not in self._daily]
                 if missing:
                     failed.update(await self.refresh_daily_candles(missing))
+            await self.refresh_prev_opens(session_date)
 
             ltps: dict[str, float] = {}
             for batch in _chunks(self.universe, self.settings.ltp_batch_size):
@@ -139,14 +197,37 @@ class Screener:
                 else:
                     results[symbol] = res
 
-            bullish = sorted(
-                (r for r in results.values() if r.signal == Signal.BULLISH),
-                key=lambda r: r.breakout_pct, reverse=True,
+            bullish, bearish = _split(results)
+
+            # Version 2: same LTPs and daily candles, plus day -1's real open.
+            results_v2: dict[str, SignalResult] = {}
+            failed_v2: set[str] = set()
+            for symbol in self.universe:
+                df = self.daily_frame(symbol)
+                res = None
+                if df is not None:
+                    needs_open = v2_open_needed(df, session_date, self.settings.lookback_days)
+                    prev_open = self.prev_open_for(symbol, df, session_date)
+                    res = classify_v2(
+                        symbol, df, ltps.get(symbol), prev_open, session_date, self.settings.lookback_days
+                    )
+                    if (
+                        res is not None and res.signal is not Signal.BEARISH
+                        and needs_open is not None and prev_open is None
+                    ):
+                        res = None  # possible V2 bullish whose open is unknown -> "no data"
+                if res is None:
+                    failed_v2.add(symbol)
+                else:
+                    results_v2[symbol] = res
+            bullish_v2, bearish_v2 = _split(results_v2)
+            v2 = StrategyLists(
+                bullish=bullish_v2,
+                bearish=bearish_v2,
+                neutral_count=sum(1 for r in results_v2.values() if r.signal == Signal.NEUTRAL),
+                failed=sorted(failed_v2),
             )
-            bearish = sorted(
-                (r for r in results.values() if r.signal == Signal.BEARISH),
-                key=lambda r: r.breakout_pct, reverse=True,
-            )
+
             now = now_ist()
             snapshot = ScreenerSnapshot(
                 bullish=bullish,
@@ -160,14 +241,20 @@ class Screener:
                 next_scan_at=next_scan_time(now, self.settings.scan_interval_sec, self.settings.only_market_hours),
                 duration_ms=int((time.monotonic() - started) * 1000),
                 data_source=self.client.data_source,  # type: ignore[arg-type]
+                v2=v2,
             )
             self.results = results
+            self.results_v2 = results_v2
             self.session_date = session_date
             self.latest = snapshot
             self.last_error = None
             logger.info(
                 "Scan done: %d bullish, %d bearish, %d neutral, %d failed in %dms",
                 len(bullish), len(bearish), snapshot.neutral_count, len(failed), snapshot.duration_ms,
+            )
+            logger.info(
+                "V2: %d bullish, %d bearish, %d neutral, %d failed",
+                len(bullish_v2), len(bearish_v2), v2.neutral_count, len(failed_v2),
             )
             await self.ws.broadcast(self.update_message())
             return snapshot

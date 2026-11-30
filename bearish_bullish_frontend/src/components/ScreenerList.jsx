@@ -6,6 +6,11 @@ import { useScreenerStore } from '../store'
 
 const TABS = /** @type {const} */ (['bullish', 'bearish'])
 
+const STRATEGIES = /** @type {const} */ ([
+  { value: 'v1', label: '1. Bullish and Bearish – Version 1' },
+  { value: 'v2', label: '2. Bullish and Bearish – Version 2' },
+])
+
 const TAB_STYLE = {
   bullish: {
     label: 'Bullish (CE Targets)',
@@ -25,11 +30,13 @@ const TAB_STYLE = {
  * @param {{
  *   item: import('../types').SignalResult,
  *   tab: Tab,
+ *   strategy: import('../types').StrategyVersion,
  *   selected: boolean,
  *   onSelect: (symbol: string) => void,
  * }} props
  */
-function Row({ item, tab, selected, onSelect }) {
+function Row({ item, tab, strategy, selected, onSelect }) {
+  const higherLow = strategy === 'v2' && tab === 'bullish' && item.prev_low != null && item.prior_low_max != null
   const level = tab === 'bullish' ? item.high_5d : item.low_5d
   return (
     <li>
@@ -44,7 +51,11 @@ function Row({ item, tab, selected, onSelect }) {
         <span className="truncate font-medium text-slate-100">{item.symbol}</span>
         <span className="text-right tabular-nums text-slate-200">{formatPrice(item.ltp)}</span>
         <span className="text-xs text-slate-500">
-          {tab === 'bullish' ? '5D H' : '5D L'} {formatPrice(level)}
+          {higherLow ? (
+            <>Y-Low {formatPrice(item.prev_low)} &gt; {formatPrice(item.prior_low_max)}</>
+          ) : (
+            <>{tab === 'bullish' ? '5D H' : '5D L'} {formatPrice(level)}</>
+          )}
           <span className={`ml-2 ${TAB_STYLE[tab].accent}`}>
             {tab === 'bullish' ? '▲' : '▼'} {formatPct(item.breakout_pct, false)}
           </span>
@@ -58,8 +69,10 @@ function Row({ item, tab, selected, onSelect }) {
 }
 
 export function ScreenerList() {
-  const bullish = useScreenerStore((s) => s.bullish)
-  const bearish = useScreenerStore((s) => s.bearish)
+  const strategy = useScreenerStore((s) => s.strategy)
+  const setStrategy = useScreenerStore((s) => s.setStrategy)
+  const bullish = useScreenerStore((s) => s[s.strategy].bullish)
+  const bearish = useScreenerStore((s) => s[s.strategy].bearish)
   const lastScanAt = useScreenerStore((s) => s.lastScanAt)
   const selected = useScreenerStore((s) => s.selectedSymbol)
   const selectSymbol = useScreenerStore((s) => s.selectSymbol)
@@ -72,6 +85,19 @@ export function ScreenerList() {
 
   return (
     <aside className="flex w-full shrink-0 flex-col border-r border-slate-800 bg-slate-900 md:w-80">
+      <div className="border-b border-slate-800 p-2">
+        <select
+          value={strategy}
+          onChange={(e) => setStrategy(e.target.value === 'v2' ? 'v2' : 'v1')}
+          aria-label="Strategy version"
+          className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm font-medium text-slate-100 focus:border-slate-500 focus:outline-none"
+        >
+          {STRATEGIES.map((o) => (
+            <option key={o.value} value={o.value}>{o.label}</option>
+          ))}
+        </select>
+      </div>
+
       <div className="grid grid-cols-2 border-b border-slate-800" role="tablist">
         {TABS.map((t) => {
           const count = t === 'bullish' ? bullish.length : bearish.length
@@ -110,11 +136,11 @@ export function ScreenerList() {
           <li className="p-6 text-center text-sm text-slate-500">Waiting for the first scan…</li>
         ) : visible.length === 0 ? (
           <li className="p-6 text-center text-sm text-slate-500">
-            {q ? `No match for “${query}”` : `No ${tab} breakouts right now`}
+            {q ? `No match for “${query}”` : `No ${tab} signals right now`}
           </li>
         ) : (
           visible.map((item) => (
-            <Row key={item.symbol} item={item} tab={tab} selected={item.symbol === selected} onSelect={selectSymbol} />
+            <Row key={item.symbol} item={item} tab={tab} strategy={strategy} selected={item.symbol === selected} onSelect={selectSymbol} />
           ))
         )}
       </ul>
