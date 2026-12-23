@@ -16,9 +16,12 @@
  * @property {number} change_pct    LTP vs previous session close, %
  * @property {number} breakout_pct  Distance beyond the broken level, % (0 when NEUTRAL)
  * @property {string} session_date
- * @property {number | null} [prev_open]      Version 2: day -1 open
- * @property {number | null} [prev_low]       Version 2: day -1 low
- * @property {number | null} [prior_low_max]  Version 2: highest low of days -2..-6
+ * @property {number | null} [prev_open]       Version 2: day -1 open
+ * @property {number | null} [prev_high]       Version 2: day -1 high
+ * @property {number | null} [prev_low]        Version 2: day -1 low
+ * @property {number | null} [prior_high_max]  Version 2: highest high of days -2..-6
+ * @property {number | null} [prior_low_min]   Version 2: lowest low of days -2..-6
+ * @property {number | null} [entry_price]     Version 2: today's open (entry), signals only
  */
 
 /**

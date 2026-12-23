@@ -143,7 +143,7 @@ class GrowwClient:
         return self._api
 
     # ---- core call with retries
-    async def _call(self, method: str, *, symbol: str | None = None, **kwargs: Any) -> dict:
+    async def _call(self, method: str, *, symbol: str | None = None, **kwargs: Any) -> dict: #is the single doorway for every Groww request. Nothing else in the app talks to Groww directly.
         reauthed = False
         backoff = 1.0
         attempts = 4

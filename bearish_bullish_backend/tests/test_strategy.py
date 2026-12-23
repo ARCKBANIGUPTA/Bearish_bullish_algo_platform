@@ -139,67 +139,88 @@ def test_next_scan_time_alignment_and_off_hours():
 
 
 # ------------------------------------------------------------------ version 2
+# 5-Day Reversal (new_algo2.md): days -6..-1 are completed sessions, -1 = yesterday.
 from engine.strategy import classify_v2, v2_open_needed  # noqa: E402
 
+Y = SESSION - timedelta(days=1)
 
-def make_v2(lows, y_close=110.0, highs=None):
-    """6 completed sessions ending yesterday: days -6..-1 (older first)."""
-    highs = highs or [120.0] * len(lows)
+
+def make_v2(lows, highs, y_close=100.0):
+    """6 completed sessions ending yesterday (days -6..-1, older first)."""
     closes = [100.0] * (len(lows) - 1) + [y_close]
     return make_daily(highs=highs, lows=lows, closes=closes)
 
 
-def test_v2_bullish_when_higher_low_and_green():
-    df = make_v2(lows=[96, 95, 98, 95, 97, 99])        # -6..-1
-    res = classify_v2("ABC", df, 112.0, 104.0, SESSION)  # close 110 > open 104
+# new 5-day low yesterday (90 < 92..96), highs all equal
+LOW_DAYS = dict(lows=[95, 92, 94, 96, 93, 90], highs=[110] * 6)
+# new 5-day high yesterday (115 > 108..112), lows all equal
+HIGH_DAYS = dict(lows=[90] * 6, highs=[108, 112, 110, 109, 111, 115])
+
+
+def test_v2_bullish_new_low_and_green():
+    df = make_v2(**LOW_DAYS, y_close=99.0)
+    res = classify_v2("ABC", df, 101.0, 95.0, SESSION, entry_price=100.5)  # close 99 > open 95
     assert res.signal is Signal.BULLISH
-    assert res.prev_low == 99 and res.prior_low_max == 98 and res.prev_open == 104
-    assert res.breakout_pct == pytest.approx((99 - 98) / 98 * 100, abs=0.01)
-    assert v2_open_needed(df, SESSION) == SESSION - timedelta(days=1)
+    assert res.prev_low == 90 and res.prior_low_min == 92 and res.prev_open == 95
+    assert res.breakout_pct == pytest.approx((92 - 90) / 92 * 100, abs=0.01)
+    assert res.entry_price == 100.5
+    assert v2_open_needed(df, SESSION) == Y
 
 
-def test_v2_not_bullish_when_any_prior_low_is_higher():
-    # Day -5 low 101 beats yesterday's 99 -> fails even though -2 and -6 are lower.
-    df = make_v2(lows=[96, 101, 98, 95, 97, 99])
-    res = classify_v2("ABC", df, 112.0, 104.0, SESSION)
-    assert res.signal is Signal.NEUTRAL
-    assert v2_open_needed(df, SESSION) is None
+def test_v2_not_bullish_if_any_prior_low_is_lower_or_equal():
+    for lows in ([95, 92, 89, 96, 93, 90], [95, 92, 90, 96, 93, 90]):  # day -4 below / equal
+        df = make_v2(lows=lows, highs=[110] * 6, y_close=99.0)
+        assert classify_v2("ABC", df, 101.0, 95.0, SESSION).signal is Signal.NEUTRAL
+        assert v2_open_needed(df, SESSION) is None
 
 
-@pytest.mark.parametrize("prev_open", [115.0, 110.0])  # red, flat
-def test_v2_not_bullish_unless_green(prev_open):
-    df = make_v2(lows=[96, 95, 98, 95, 97, 99])
-    assert classify_v2("ABC", df, 112.0, prev_open, SESSION).signal is Signal.NEUTRAL
+@pytest.mark.parametrize("prev_open", [99.0, 104.0])  # flat, red
+def test_v2_new_low_needs_green_candle(prev_open):
+    df = make_v2(**LOW_DAYS, y_close=99.0)
+    assert classify_v2("ABC", df, 101.0, prev_open, SESSION).signal is Signal.NEUTRAL
 
 
-def test_v2_equal_low_is_not_higher():
-    df = make_v2(lows=[96, 95, 99, 95, 97, 99])
-    assert classify_v2("ABC", df, 112.0, 104.0, SESSION).signal is Signal.NEUTRAL
+def test_v2_bearish_new_high_and_red():
+    df = make_v2(**HIGH_DAYS, y_close=100.0)
+    res = classify_v2("ABC", df, 101.0, 113.0, SESSION)  # close 100 < open 113
+    assert res.signal is Signal.BEARISH
+    assert res.prev_high == 115 and res.prior_high_max == 112
+    assert res.breakout_pct == pytest.approx((115 - 112) / 112 * 100, abs=0.01)
+    assert res.entry_price is None  # today's open not known yet
 
 
-def test_v2_unknown_open_never_bullish():
-    df = make_v2(lows=[96, 95, 98, 95, 97, 99])
-    res = classify_v2("ABC", df, 112.0, None, SESSION)
+def test_v2_new_high_needs_red_candle():
+    df = make_v2(**HIGH_DAYS, y_close=100.0)
+    assert classify_v2("ABC", df, 101.0, 95.0, SESSION).signal is Signal.NEUTRAL  # green
+
+
+def test_v2_outside_day_colour_decides():
+    # Yesterday made both a new low and a new high.
+    df = make_v2(lows=[95, 92, 94, 96, 93, 90], highs=[108, 112, 110, 109, 111, 115], y_close=100.0)
+    assert classify_v2("ABC", df, 101.0, 95.0, SESSION).signal is Signal.BULLISH   # green
+    assert classify_v2("ABC", df, 101.0, 105.0, SESSION).signal is Signal.BEARISH  # red
+
+
+def test_v2_unknown_open_is_never_a_signal():
+    df = make_v2(**LOW_DAYS, y_close=99.0)
+    res = classify_v2("ABC", df, 101.0, None, SESSION)
     assert res.signal is Signal.NEUTRAL and res.prev_open is None
 
 
-def test_v2_ignores_todays_candle():
-    df = make_v2(lows=[96, 95, 98, 95, 97, 99])
-    today = pd.DataFrame([{"date": SESSION, "open": 100, "high": 101, "low": 50, "close": 60, "volume": 1}])
+def test_v2_ignores_todays_candle_and_live_price():
+    df = make_v2(**LOW_DAYS, y_close=99.0)
+    today = pd.DataFrame([{"date": SESSION, "open": 100, "high": 200, "low": 10, "close": 150, "volume": 1}])
     df = pd.concat([df, today], ignore_index=True)
-    res = classify_v2("ABC", df, 112.0, 104.0, SESSION)
-    assert res.signal is Signal.BULLISH and res.prev_low == 99
+    res = classify_v2("ABC", df, 150.0, 95.0, SESSION)
+    assert res.signal is Signal.BULLISH and res.prev_low == 90
 
 
-def test_v2_bearish_matches_v1():
-    df = make_v2(lows=[96, 95, 98, 95, 97, 99])
-    v1 = classify("ABC", df, 90.0, SESSION)
-    v2 = classify_v2("ABC", df, 90.0, 104.0, SESSION)
-    assert v1.signal is v2.signal is Signal.BEARISH
-    assert v2.breakout_pct == v1.breakout_pct and v2.low_5d == v1.low_5d
+def test_v2_entry_price_only_for_signals():
+    df = make_v2(**LOW_DAYS, y_close=99.0)
+    assert classify_v2("ABC", df, 101.0, 104.0, SESSION, entry_price=100.5).entry_price is None
 
 
 def test_v2_needs_six_completed_sessions():
-    df = make_v2(lows=[95, 98, 95, 97, 99])
-    assert classify_v2("ABC", df, 112.0, 104.0, SESSION) is None
+    df = make_v2(lows=[92, 94, 96, 93, 90], highs=[110] * 5, y_close=99.0)
+    assert classify_v2("ABC", df, 101.0, 95.0, SESSION) is None
     assert v2_open_needed(df, SESSION) is None

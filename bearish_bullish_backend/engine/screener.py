@@ -16,7 +16,7 @@ from engine.groww_client import (
     MarketDataError,
     NotAuthenticatedError,
 )
-from engine.market_time import IST, is_market_open, next_scan_time, now_ist
+from engine.market_time import IST, MARKET_OPEN, is_market_open, next_scan_time, now_ist
 from engine.strategy import classify, classify_v2, completed_sessions, v2_open_needed
 from models import (
     ScanErrorMessage,
@@ -57,8 +57,9 @@ class Screener:
         self.latest: ScreenerSnapshot | None = None
         self.results: dict[str, SignalResult] = {}
         self.results_v2: dict[str, SignalResult] = {}
-        # symbol -> (session date, real open or None if unavailable) for V2's "day -1 was green"
-        self._prev_open: dict[str, tuple[date, float | None]] = {}
+        # (symbol, session date) -> real open (None = Groww had none). Version 2 needs day -1's
+        # open for the green/red check and today's open as the entry price.
+        self._opens: dict[tuple[str, date], float | None] = {}
         self.session_date: date | None = None
         self.last_error: str | None = None
         self._daily: dict[str, tuple[float, pd.DataFrame]] = {}  # symbol -> (fetched_at, df)
@@ -111,14 +112,11 @@ class Screener:
         )
         return failed
 
-    async def refresh_prev_opens(self, session_date: date) -> None:
-        """Fetch day -1's real open, only for symbols whose day -1 low already beats the
-        previous N lows (the V2 bullish candidates). Cached per (symbol, date)."""
-        wanted: dict[str, date] = {}
-        for symbol in self.universe:
-            d = v2_open_needed(self.daily_frame(symbol), session_date, self.settings.lookback_days)
-            if d is not None and self._prev_open.get(symbol, (None, None))[0] != d:
-                wanted[symbol] = d
+    async def _fetch_opens(self, wanted: dict[str, date], label: str, cache_missing: bool) -> None:
+        """Fetch real session opens (hourly candles) in throttled batches.
+
+        `cache_missing=False` leaves "no candle yet" un-cached so it is retried next scan.
+        """
         if not wanted:
             return
         started = time.monotonic()
@@ -134,18 +132,61 @@ class Screener:
                     msg = res.message if isinstance(res, MarketDataError) else repr(res)
                     logger.warning("Session open failed for %s: %s", symbol, msg)
                     continue  # not cached -> retried next scan
-                self._prev_open[symbol] = (wanted[symbol], res)
-        logger.info(
-            "V2 day -1 opens fetched: %d candidates in %.1fs", len(symbols), time.monotonic() - started
-        )
+                if res is not None or cache_missing:
+                    self._opens[(symbol, wanted[symbol])] = res
+        logger.info("V2 %s fetched: %d symbols in %.1fs", label, len(symbols), time.monotonic() - started)
+
+    async def refresh_prev_opens(self, session_date: date) -> None:
+        """Day -1's real open, only for symbols whose day -1 made a new N-day low or high
+        (the only ones where the candle colour can decide a V2 signal)."""
+        wanted: dict[str, date] = {}
+        for symbol in self.universe:
+            d = v2_open_needed(self.daily_frame(symbol), session_date, self.settings.lookback_days)
+            if d is not None and (symbol, d) not in self._opens:
+                wanted[symbol] = d
+        await self._fetch_opens(wanted, "day -1 opens", cache_missing=True)
+
+    async def refresh_entry_opens(self, symbols: list[str], session_date: date) -> bool:
+        """Today's open (the V2 entry price) for signal symbols, once the session has opened.
+        Returns True if anything new was fetched."""
+        if now_ist() < datetime.combine(session_date, MARKET_OPEN, tzinfo=IST):
+            return False
+        wanted = {s: session_date for s in symbols if self._opens.get((s, session_date)) is None}
+        await self._fetch_opens(wanted, "entry opens", cache_missing=False)
+        return any(self._opens.get((s, session_date)) is not None for s in wanted)
 
     def prev_open_for(self, symbol: str, daily: pd.DataFrame, session_date: date) -> float | None:
-        """Cached day -1 open, only if it belongs to the frame's actual day -1."""
-        cached = self._prev_open.get(symbol)
+        """Cached open of the frame's actual day -1."""
         done = completed_sessions(daily, session_date)
-        if cached is None or done.empty or cached[0] != done["date"].iloc[-1]:
+        if done.empty:
             return None
-        return cached[1]
+        return self._opens.get((symbol, done["date"].iloc[-1]))
+
+    def entry_open_for(self, symbol: str, session_date: date) -> float | None:
+        return self._opens.get((symbol, session_date))
+
+    def _classify_all_v2(
+        self, ltps: dict[str, float], session_date: date
+    ) -> tuple[dict[str, SignalResult], set[str]]:
+        results: dict[str, SignalResult] = {}
+        failed: set[str] = set()
+        lookback = self.settings.lookback_days
+        for symbol in self.universe:
+            df = self.daily_frame(symbol)
+            res = None
+            if df is not None:
+                prev_open = self.prev_open_for(symbol, df, session_date)
+                res = classify_v2(
+                    symbol, df, ltps.get(symbol), prev_open, session_date, lookback,
+                    entry_price=self.entry_open_for(symbol, session_date),
+                )
+                if res is not None and prev_open is None and v2_open_needed(df, session_date, lookback):
+                    res = None  # candle colour decides the signal but the open is unknown
+            if res is None:
+                failed.add(symbol)
+            else:
+                results[symbol] = res
+        return results, failed
 
     def daily_frame(self, symbol: str) -> pd.DataFrame | None:
         entry = self._daily.get(symbol)
@@ -172,7 +213,7 @@ class Screener:
                 logger.info("New session %s – refreshing daily candles", session_date)
                 failed.update(await self.refresh_daily_candles(self.universe))
                 self._daily_session = session_date
-                self._prev_open = {}
+                self._opens = {}
             else:
                 missing = [s for s in self.universe if s not in self._daily]
                 if missing:
@@ -199,27 +240,11 @@ class Screener:
 
             bullish, bearish = _split(results)
 
-            # Version 2: same LTPs and daily candles, plus day -1's real open.
-            results_v2: dict[str, SignalResult] = {}
-            failed_v2: set[str] = set()
-            for symbol in self.universe:
-                df = self.daily_frame(symbol)
-                res = None
-                if df is not None:
-                    needs_open = v2_open_needed(df, session_date, self.settings.lookback_days)
-                    prev_open = self.prev_open_for(symbol, df, session_date)
-                    res = classify_v2(
-                        symbol, df, ltps.get(symbol), prev_open, session_date, self.settings.lookback_days
-                    )
-                    if (
-                        res is not None and res.signal is not Signal.BEARISH
-                        and needs_open is not None and prev_open is None
-                    ):
-                        res = None  # possible V2 bullish whose open is unknown -> "no data"
-                if res is None:
-                    failed_v2.add(symbol)
-                else:
-                    results_v2[symbol] = res
+            # Version 2: same LTPs and daily candles, plus real session opens.
+            results_v2, failed_v2 = self._classify_all_v2(ltps, session_date)
+            signal_symbols = [s for s, r in results_v2.items() if r.signal is not Signal.NEUTRAL]
+            if await self.refresh_entry_opens(signal_symbols, session_date):
+                results_v2, failed_v2 = self._classify_all_v2(ltps, session_date)
             bullish_v2, bearish_v2 = _split(results_v2)
             v2 = StrategyLists(
                 bullish=bullish_v2,

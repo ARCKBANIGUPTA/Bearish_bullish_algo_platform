@@ -36,7 +36,7 @@ const TAB_STYLE = {
  * }} props
  */
 function Row({ item, tab, strategy, selected, onSelect }) {
-  const higherLow = strategy === 'v2' && tab === 'bullish' && item.prev_low != null && item.prior_low_max != null
+  const v2 = strategy === 'v2' && item.prev_low != null && item.prev_high != null
   const level = tab === 'bullish' ? item.high_5d : item.low_5d
   return (
     <li>
@@ -51,8 +51,12 @@ function Row({ item, tab, strategy, selected, onSelect }) {
         <span className="truncate font-medium text-slate-100">{item.symbol}</span>
         <span className="text-right tabular-nums text-slate-200">{formatPrice(item.ltp)}</span>
         <span className="text-xs text-slate-500">
-          {higherLow ? (
-            <>Y-Low {formatPrice(item.prev_low)} &gt; {formatPrice(item.prior_low_max)}</>
+          {v2 ? (
+            tab === 'bullish' ? (
+              <>Y-L {formatPrice(item.prev_low)} &lt; {formatPrice(item.prior_low_min ?? 0)}</>
+            ) : (
+              <>Y-H {formatPrice(item.prev_high)} &gt; {formatPrice(item.prior_high_max ?? 0)}</>
+            )
           ) : (
             <>{tab === 'bullish' ? '5D H' : '5D L'} {formatPrice(level)}</>
           )}
@@ -63,6 +67,12 @@ function Row({ item, tab, strategy, selected, onSelect }) {
         <span className={`text-right text-xs tabular-nums ${item.change_pct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
           {formatPct(item.change_pct)}
         </span>
+        {v2 && (
+          <span className="col-span-2 text-xs tabular-nums text-slate-500">
+            Entry (today&apos;s open){' '}
+            <span className="text-sky-300">{item.entry_price != null ? formatPrice(item.entry_price) : 'after 09:15'}</span>
+          </span>
+        )}
       </button>
     </li>
   )

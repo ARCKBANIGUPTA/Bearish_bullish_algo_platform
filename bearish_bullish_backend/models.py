@@ -30,9 +30,12 @@ class SignalResult(BaseModel):
     session_date: date
     # Version 2 only (None for version 1 results)
     prev_open: float | None = Field(default=None, description="Day -1 open")
+    prev_high: float | None = Field(default=None, description="Day -1 high")
     prev_low: float | None = Field(default=None, description="Day -1 low")
-    prior_low_max: float | None = Field(
-        default=None, description="Highest low of days -2..-(N+1); day -1 low must beat it"
+    prior_high_max: float | None = Field(default=None, description="Highest high of days -2..-(N+1)")
+    prior_low_min: float | None = Field(default=None, description="Lowest low of days -2..-(N+1)")
+    entry_price: float | None = Field(
+        default=None, description="Today's open = entry price for a V2 signal (None until known)"
     )
 
 

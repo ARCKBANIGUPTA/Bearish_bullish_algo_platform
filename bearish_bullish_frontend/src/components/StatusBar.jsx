@@ -25,7 +25,7 @@ export function StatusBar() {
     <header className="shrink-0 border-b border-slate-800 bg-slate-900/80">
       <div className="flex flex-wrap items-center gap-x-6 gap-y-1 px-4 py-2 text-xs text-slate-400">
         <h1 className="text-sm font-semibold tracking-wide text-slate-100">
-          {strategy === 'v2' ? <>F&amp;O Screener – Version 2</> : <>F&amp;O {lookback}-Day Breakout Screener</>}
+          {strategy === 'v2' ? <>F&amp;O {lookback}-Day Reversal Screener – Version 2</> : <>F&amp;O {lookback}-Day Breakout Screener</>}
         </h1>
         <span className="flex items-center gap-2">
           <span className={`h-2 w-2 rounded-full ${status.dot}`} aria-hidden />

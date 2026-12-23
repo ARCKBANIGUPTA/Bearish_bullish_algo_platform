@@ -144,30 +144,41 @@ def classify(
 
 
 # --------------------------------------------------------------------- Version 2
-# BULLISH : yesterday (day -1) made a higher low than every one of days -2..-(N+1)
-#           AND yesterday was a green candle (close > open)
-# BEARISH : identical to version 1 (LTP < lowest low of the previous N sessions)
-# Days are completed daily candles strictly before the current session.
+# 5-Day Bullish/Bearish Reversal (new_algo2.md). Completed daily candles only:
+# -1 = last completed session before today, -2..-6 = the five sessions before it.
+#
+# BULLISH : LOW(-1)  < LOW(-2..-6)  each  AND CLOSE(-1) > OPEN(-1)   (new 5-day low, green)
+# BEARISH : HIGH(-1) > HIGH(-2..-6) each  AND CLOSE(-1) < OPEN(-1)   (new 5-day high, red)
+# Entry is at today's open; each side exits when the opposite signal fires.
 
 
 def completed_sessions(daily: pd.DataFrame, session_date: date) -> pd.DataFrame:
     return daily[daily["date"] < session_date]
 
 
-def v2_open_needed(daily: pd.DataFrame | None, session_date: date, lookback: int = 5) -> date | None:
-    """Date of day -1 when its low beats every low of the N days before it.
-
-    For those symbols the only missing input for V2 bullish is yesterday's real open
-    (Groww's daily candles carry none), so callers fetch it just for them.
-    """
+def _v2_days(daily: pd.DataFrame | None, session_date: date, lookback: int):
+    """(day -1 row, days -2..-(N+1)) or None when there is not enough history."""
     if daily is None or daily.empty:
         return None
     done = completed_sessions(daily, session_date)
     if len(done) < lookback + 1:
         return None
-    y = done.iloc[-1]
-    prior = done.iloc[-1 - lookback : -1]
-    return y["date"] if float(y["low"]) > float(prior["low"].max()) else None
+    return done.iloc[-1], done.iloc[-1 - lookback : -1]
+
+
+def v2_open_needed(daily: pd.DataFrame | None, session_date: date, lookback: int = 5) -> date | None:
+    """Date of day -1 when it made a new N-day low or high.
+
+    For those symbols the only missing input is day -1's real open (Groww's daily
+    candles carry none), so callers fetch it just for them.
+    """
+    days = _v2_days(daily, session_date, lookback)
+    if days is None:
+        return None
+    y, prior = days
+    new_low = float(y["low"]) < float(prior["low"].min())
+    new_high = float(y["high"]) > float(prior["high"].max())
+    return y["date"] if new_low or new_high else None
 
 
 def classify_v2(
@@ -177,32 +188,46 @@ def classify_v2(
     prev_open: float | None,
     session_date: date,
     lookback: int = 5,
+    entry_price: float | None = None,
 ) -> SignalResult | None:
-    """Version 2 classification. `prev_open` is day -1's real open (None if unknown)."""
-    base = classify(symbol, daily, ltp, session_date, lookback)
-    if base is None:
-        return None
-    done = completed_sessions(daily, session_date)
-    if len(done) < lookback + 1:
+    """Version 2 classification.
+
+    `prev_open` is day -1's real open (None if unknown -> never a signal).
+    `entry_price` is today's open, shown for signals only (None until known).
+    """
+    base = classify(symbol, daily, ltp, session_date, lookback)  # LTP / change % context
+    days = _v2_days(daily, session_date, lookback)
+    if base is None or days is None:
         return None
 
-    y = done.iloc[-1]
-    prior = done.iloc[-1 - lookback : -1]
-    y_low, y_close = float(y["low"]), float(y["close"])
-    prior_low_max = float(prior["low"].max())
+    y, prior = days
+    y_low, y_high, y_close = float(y["low"]), float(y["high"]), float(y["close"])
+    prior_low_min = float(prior["low"].min())
+    prior_high_max = float(prior["high"].max())
     has_open = _valid_price(prev_open)
-    fields = {
-        "prev_open": round(float(prev_open), 2) if has_open else None,
-        "prev_low": round(y_low, 2),
-        "prior_low_max": round(prior_low_max, 2),
-    }
+    green = has_open and y_close > float(prev_open)
+    red = has_open and y_close < float(prev_open)
 
-    # Bearish rule is shared with version 1 and takes priority.
-    if base.signal is Signal.BEARISH:
-        return base.model_copy(update=fields)
-    if has_open and y_low > prior_low_max and y_close > float(prev_open):
-        cushion = (y_low - prior_low_max) / prior_low_max * 100
-        return base.model_copy(
-            update={**fields, "signal": Signal.BULLISH, "breakout_pct": round(cushion, 2)}
-        )
-    return base.model_copy(update={**fields, "signal": Signal.NEUTRAL, "breakout_pct": 0.0})
+    if y_low < prior_low_min and green:
+        signal, strength = Signal.BULLISH, (prior_low_min - y_low) / prior_low_min * 100
+    elif y_high > prior_high_max and red:
+        signal, strength = Signal.BEARISH, (y_high - prior_high_max) / prior_high_max * 100
+    else:
+        signal, strength = Signal.NEUTRAL, 0.0
+
+    return base.model_copy(
+        update={
+            "signal": signal,
+            "breakout_pct": round(strength, 2),
+            "prev_open": round(float(prev_open), 2) if has_open else None,
+            "prev_high": round(y_high, 2),
+            "prev_low": round(y_low, 2),
+            "prior_high_max": round(prior_high_max, 2),
+            "prior_low_min": round(prior_low_min, 2),
+            "entry_price": (
+                round(float(entry_price), 2)
+                if signal is not Signal.NEUTRAL and _valid_price(entry_price)
+                else None
+            ),
+        }
+    )

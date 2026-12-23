@@ -17,7 +17,7 @@ const COLORS = {
   up: '#10b981',
   down: '#f43f5e',
   ltp: '#e2e8f0',
-  prevLow: '#6ee7b7',
+  entry: '#38bdf8',
 }
 
 const SIGNAL_BADGE = {
@@ -117,25 +117,30 @@ export function TradingChart() {
 
     const sig = data.signal
     const n = data.lookback_days
-    if (sig && isV2 && sig.prior_low_max != null && sig.prev_low != null) {
+    if (sig && isV2 && sig.prior_low_min != null && sig.prior_high_max != null) {
+      // Yesterday's own candle is on the chart; the lines are the levels it is compared with.
       priceLinesRef.current = [
         series.createPriceLine({
-          price: sig.prior_low_max, color: COLORS.up, lineWidth: 1, lineStyle: LineStyle.Dashed,
-          axisLabelVisible: true, title: `Max low −2…−${n + 1}`,
+          price: sig.prior_low_min, color: COLORS.up, lineWidth: 1, lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true, title: `Low −2…−${n + 1}`,
         }),
         series.createPriceLine({
-          price: sig.prev_low, color: COLORS.prevLow, lineWidth: 1, lineStyle: LineStyle.Dotted,
-          axisLabelVisible: true, title: 'Yesterday low',
-        }),
-        series.createPriceLine({
-          price: sig.low_5d, color: COLORS.down, lineWidth: 1, lineStyle: LineStyle.Dashed,
-          axisLabelVisible: true, title: `${n}D Low`,
+          price: sig.prior_high_max, color: COLORS.down, lineWidth: 1, lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true, title: `High −2…−${n + 1}`,
         }),
         series.createPriceLine({
           price: sig.ltp, color: COLORS.ltp, lineWidth: 1, lineStyle: LineStyle.Dotted,
           axisLabelVisible: true, title: 'LTP',
         }),
       ]
+      if (sig.entry_price != null) {
+        priceLinesRef.current.push(
+          series.createPriceLine({
+            price: sig.entry_price, color: COLORS.entry, lineWidth: 1, lineStyle: LineStyle.Solid,
+            axisLabelVisible: true, title: 'Entry',
+          }),
+        )
+      }
     } else if (sig) {
       priceLinesRef.current = [
         series.createPriceLine({
@@ -178,12 +183,16 @@ export function TradingChart() {
                 {formatPct(sig.change_pct)}
               </span>
             </span>
-            {isV2 && sig.prev_low != null && sig.prior_low_max != null ? (
+            {isV2 && sig.prev_low != null && sig.prev_high != null ? (
               <span className="text-xs tabular-nums text-slate-400">
-                Yesterday L <span className="text-emerald-300">{formatPrice(sig.prev_low)}</span> vs max low{' '}
-                {formatPrice(sig.prior_low_max)} · Y open {sig.prev_open != null ? formatPrice(sig.prev_open) : '—'}{' '}
-                close {formatPrice(sig.prev_close)} · {data?.lookback_days}D low{' '}
-                <span className="text-rose-300">{formatPrice(sig.low_5d)}</span>
+                Yesterday O {sig.prev_open != null ? formatPrice(sig.prev_open) : '—'} · H{' '}
+                {formatPrice(sig.prev_high)} · L {formatPrice(sig.prev_low)} · C {formatPrice(sig.prev_close)}
+                {' '}| days −2…−{(data?.lookback_days ?? 5) + 1}{' '}
+                <span className="text-emerald-300">{formatPrice(sig.prior_low_min ?? 0)}</span> –{' '}
+                <span className="text-rose-300">{formatPrice(sig.prior_high_max ?? 0)}</span>
+                {sig.entry_price != null && (
+                  <> · Entry <span className="text-sky-300">{formatPrice(sig.entry_price)}</span></>
+                )}
               </span>
             ) : (
               <span className="text-xs tabular-nums text-slate-400">
@@ -194,7 +203,8 @@ export function TradingChart() {
             )}
             {sig.signal !== 'NEUTRAL' && (
               <span className="text-xs text-slate-400">
-                {isV2 && sig.signal === 'BULLISH' ? 'higher low by' : 'breakout'} {formatPct(sig.breakout_pct, false)}
+                {isV2 ? (sig.signal === 'BULLISH' ? 'new low by' : 'new high by') : 'breakout'}{' '}
+                {formatPct(sig.breakout_pct, false)}
               </span>
             )}
           </>
@@ -231,13 +241,16 @@ export function TradingChart() {
           <div className="pointer-events-none absolute left-3 top-3 z-10 flex gap-3 rounded bg-slate-900/80 px-2 py-1 text-[11px] text-slate-300">
             {isV2 ? (
               <>
-                <Legend color={COLORS.up} label={`Max low −2…−${data.lookback_days + 1}`} lineStyle="dashed" />
-                <Legend color={COLORS.prevLow} label="Yesterday low" lineStyle="dotted" />
+                <Legend color={COLORS.up} label={`Low −2…−${data.lookback_days + 1}`} lineStyle="dashed" />
+                <Legend color={COLORS.down} label={`High −2…−${data.lookback_days + 1}`} lineStyle="dashed" />
+                <Legend color={COLORS.entry} label="Entry" lineStyle="solid" />
               </>
             ) : (
-              <Legend color={COLORS.up} label={`${data.lookback_days}D High`} lineStyle="dashed" />
+              <>
+                <Legend color={COLORS.up} label={`${data.lookback_days}D High`} lineStyle="dashed" />
+                <Legend color={COLORS.down} label={`${data.lookback_days}D Low`} lineStyle="dashed" />
+              </>
             )}
-            <Legend color={COLORS.down} label={`${data.lookback_days}D Low`} lineStyle="dashed" />
             <Legend color={COLORS.ltp} label="LTP" lineStyle="dotted" />
           </div>
         )}

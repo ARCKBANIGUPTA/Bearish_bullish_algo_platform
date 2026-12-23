@@ -149,7 +149,10 @@ async def get_candles(symbol: str, version: Literal["v1", "v2"] = "v1") -> Candl
     ltp = latest.ltp if latest else None
     if version == "v2":
         prev_open = sc.prev_open_for(sym, df, session_date)
-        signal = classify_v2(sym, df, ltp, prev_open, session_date, settings.lookback_days)
+        signal = classify_v2(
+            sym, df, ltp, prev_open, session_date, settings.lookback_days,
+            entry_price=sc.entry_open_for(sym, session_date),
+        )
     else:
         signal = classify(sym, df, ltp, session_date, settings.lookback_days)
 
